@@ -2391,7 +2391,7 @@ namespace LSOL.Systems
             try
             {
                 var position = stop.AnchorResolved ? stop.Anchor : stop.Centroid;
-                var blip = World.CreateBlip(position);
+                var blip = BlipLifecycleManager.TryCreateBlip(position);
                 if (blip == null || !blip.Exists())
                 {
                     return null;
@@ -2449,7 +2449,7 @@ namespace LSOL.Systems
 
             try
             {
-                var blip = World.CreateBlip(_depot.Position);
+                var blip = BlipLifecycleManager.TryCreateBlip(_depot.Position);
                 if (blip == null || !blip.Exists())
                 {
                     return;

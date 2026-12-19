@@ -1019,7 +1019,7 @@ namespace LSOL.Systems
             for (int i = 0; i < _dropoffs.Count; i++)
             {
                 var point = _dropoffs[i];
-                var blip = World.CreateBlip(point.Position);
+                var blip = BlipLifecycleManager.TryCreateBlip(point.Position);
                 if (blip == null || !blip.Exists())
                 {
                     continue;
@@ -1133,7 +1133,7 @@ namespace LSOL.Systems
                 return null;
             }
 
-            var blip = World.CreateBlip(instance.Vehicle.Position);
+            var blip = BlipLifecycleManager.TryCreateBlip(instance.Vehicle.Position);
             if (blip == null || !blip.Exists())
             {
                 return null;

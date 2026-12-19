@@ -2301,7 +2301,7 @@ namespace LSOL.Systems
 
             try
             {
-                var blip = World.CreateBlip(position);
+                var blip = BlipLifecycleManager.TryCreateBlip(position);
                 if (blip == null || !blip.Exists())
                 {
                     return;
@@ -2370,7 +2370,7 @@ namespace LSOL.Systems
             {
                 try
                 {
-                    blip = World.CreateBlip(position);
+                    blip = BlipLifecycleManager.TryCreateBlip(position);
                     if (blip == null || !blip.Exists())
                     {
                         _activeVehicleBlip = null;

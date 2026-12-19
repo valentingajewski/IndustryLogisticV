@@ -616,9 +616,20 @@ namespace LSOL.Systems
             return bank.DisplayName;
         }
 
+        internal static Blip TryCreateBlip(Vector3 position)
+        {
+            // Enhanced SHVDN hard-crashes in native blip creation; return null so callers skip map blips.
+            if (ShvdnRuntimeCompatibility.IsEnhancedRuntime)
+            {
+                return null;
+            }
+
+            return World.CreateBlip(position);
+        }
+
         private static Blip CreateStaticBlip(Vector3 position, BlipSprite sprite, BlipColor color, string name, float scale)
         {
-            var blip = World.CreateBlip(position);
+            var blip = TryCreateBlip(position);
             if (blip == null || !blip.Exists())
             {
                 return null;
