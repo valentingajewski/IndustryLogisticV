@@ -31,9 +31,13 @@ namespace LSOL
         private static MethodInfo _notificationShowMethod;
         private static MethodInfo _screenShowSubtitleMethod;
 
+        private const string EnhancedGameProcessNameMarker = "Enhanced";
+
         /// <summary>
-        /// True when LSOL is running under the SHVDN Enhanced runtime (ScriptHookVDotNet3 &gt;= 3.9).
+        /// True when LSOL is hosted by the GTA V Enhanced game build (GTA5_Enhanced.exe).
         /// Used to gate subsystems that are unstable on the Enhanced game build.
+        /// The Legacy game (GTA5.exe 1.0.3889.0) can also run SHVDN 3.9+, so the assembly version alone
+        /// is only a fallback when the host process name cannot be read.
         /// </summary>
         public static bool IsEnhancedRuntime
         {
@@ -54,7 +58,7 @@ namespace LSOL
                     try
                     {
                         var runtimeVersion = typeof(Script).Assembly.GetName().Version;
-                        _isEnhancedRuntime = runtimeVersion != null && runtimeVersion >= EnhancedRuntimeMinimumVersion;
+                        _isEnhancedRuntime = DetectEnhancedHost(ReadHostProcessName(), runtimeVersion);
                     }
                     catch
                     {
@@ -65,6 +69,31 @@ namespace LSOL
                 }
 
                 return _isEnhancedRuntime;
+            }
+        }
+
+        internal static bool DetectEnhancedHost(string hostProcessName, Version runtimeVersion)
+        {
+            if (!string.IsNullOrWhiteSpace(hostProcessName))
+            {
+                return hostProcessName.IndexOf(EnhancedGameProcessNameMarker, StringComparison.OrdinalIgnoreCase) >= 0;
+            }
+
+            return runtimeVersion != null && runtimeVersion >= EnhancedRuntimeMinimumVersion;
+        }
+
+        private static string ReadHostProcessName()
+        {
+            try
+            {
+                using (var process = System.Diagnostics.Process.GetCurrentProcess())
+                {
+                    return process.ProcessName;
+                }
+            }
+            catch
+            {
+                return string.Empty;
             }
         }
 

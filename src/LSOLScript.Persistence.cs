@@ -152,31 +152,46 @@ namespace LSOL
                 return;
             }
 
-            SetLiveDifficultyProfile(CapturePendingDifficultyProfile());
-            _difficultySettingsLocked = true;
-            _industryStatePath = filePath;
-            ActivateIndustryPersistenceSession();
-            ApplyDifficultySettingsToSystems();
-            ResetSaveSessionState();
-            _industryManager.ResetIndustriesToDefaults();
-            _territoryManager.Reset();
-            _tabletStateStore.ResetAnalyticsState();
-            _useNativeMoney = _pendingUseNativeMoney;
-            if (_useNativeMoney)
-            {
-                _currentStartingBalance = GetSelectedStartingBalance();
-            }
-            else
-            {
-                _profit = GetSelectedStartingBalance();
-                _currentStartingBalance = _profit;
-            }
-            _playerSuccessTracker.ResetForNewSave(GetCompanyBalance());
-            SyncPlayerSuccessBalance(false);
-            _startingGuidesController.BeginNewSave(_pendingStartingGuidesEnabled);
+            var pendingDifficultyProfile = CapturePendingDifficultyProfile();
+            var pendingStartingBalance = GetSelectedStartingBalance();
+            var pendingUseNativeMoney = _pendingUseNativeMoney;
+            var pendingStartingGuidesEnabled = _pendingStartingGuidesEnabled;
+            var playerSuccessBalance = pendingUseNativeMoney
+                ? GetNativeWalletBalance()
+                : pendingStartingBalance;
 
-            if (!TrySaveIndustryPersistenceToPath(filePath))
+            var stagedIndustryManager = CreateDefaultNewSaveIndustryManager(pendingDifficultyProfile);
+            var stagedTerritoryManager = CreateDefaultNewSaveTerritoryManager(pendingDifficultyProfile, stagedIndustryManager);
+            var stagedMetadata = BuildNewSavePersistenceMetadata(
+                pendingDifficultyProfile,
+                pendingStartingBalance,
+                pendingUseNativeMoney,
+                playerSuccessBalance,
+                pendingStartingGuidesEnabled);
+
+            Exception saveFailure = null;
+            var saved = PersistenceSessionTransaction.TryCreateNewSave(
+                filePath,
+                stagedIndustryManager.Industries,
+                stagedTerritoryManager,
+                stagedMetadata,
+                stagedTerritoryManager.CreateSnapshot(),
+                () => CommitNewSaveSession(
+                    filePath,
+                    pendingDifficultyProfile,
+                    pendingStartingBalance,
+                    pendingUseNativeMoney,
+                    playerSuccessBalance,
+                    pendingStartingGuidesEnabled),
+                out saveFailure);
+            if (!saved)
             {
+                if (saveFailure == null)
+                {
+                    throw new InvalidOperationException("New save transaction failed without an error.");
+                }
+
+                ShowPersistenceFailure("Save industry persistence data");
                 return;
             }
 
@@ -197,6 +212,111 @@ namespace LSOL
             ShowStatus(Text(ModTextKey.DetailSaveCreated, createdSaveName), 4000);
         }
 
+        private IndustryManager CreateDefaultNewSaveIndustryManager(DifficultySettingsProfile profile)
+        {
+            var industryManager = new IndustryManager(_config);
+            industryManager.SetIndustryPricingDifficultyEnabled(profile.IndustryPricingDifficultyEnabled);
+            industryManager.SetLicensingDifficultyEnabled(profile.LicensingDifficultyEnabled);
+            industryManager.SetEconomyDifficultyPreset(profile.EconomyDifficultyPreset);
+            industryManager.SetMaxModuleLimitPerSite(profile.MaxModuleLimitPerSite);
+            industryManager.ResetIndustriesToDefaults();
+            return industryManager;
+        }
+
+        private TerritoryManager CreateDefaultNewSaveTerritoryManager(
+            DifficultySettingsProfile profile,
+            IndustryManager industryManager)
+        {
+            var territoryManager = new TerritoryManager(_config, industryManager);
+            territoryManager.SetReputationEnabled(profile.ReputationDifficultyEnabled);
+            territoryManager.SetCorridorRestrictionEnabled(profile.CorridorRestrictionDifficultyEnabled);
+            territoryManager.Reset();
+            return territoryManager;
+        }
+
+        private IndustryPersistenceMetadata BuildNewSavePersistenceMetadata(
+            DifficultySettingsProfile profile,
+            float startingBalance,
+            bool useNativeMoney,
+            float playerSuccessBalance,
+            bool startingGuidesEnabled)
+        {
+            var metadata = new IndustryPersistenceMetadata
+            {
+                Profit = useNativeMoney ? _profit : startingBalance,
+                StartingBalance = startingBalance,
+                UseNativeMoney = useNativeMoney,
+                Language = _language,
+                ColorblindMode = _colorblindMode,
+                UseMetricSpeedDisplay = _useMetricSpeedDisplay,
+                DifficultySettingsLocked = true,
+                Analytics = CreateDefaultAnalyticsPersistenceSnapshot(),
+                Market = new GlobalMarketManager(Game.GameTime, _config.CommodityBasePrices)
+                    .CreatePersistenceSnapshot(Game.GameTime),
+                NpcLogistics = _npcLogisticsManager.CreateNewSavePersistenceSnapshot(),
+                PlayerStatistics = PlayerSuccessTracker.CreateNewSavePersistenceSnapshot(playerSuccessBalance),
+                PlayerContracts = _playerContractsManager.CreateNewSavePersistenceSnapshot(),
+                AlertRules = EnsureAlertRules(),
+                StartingGuides = StartingGuidesController.CreateNewSavePersistenceSnapshot(startingGuidesEnabled),
+            };
+            profile.ApplyToMetadata(metadata);
+            return metadata;
+        }
+
+        private static TabletAnalyticsPersistenceSnapshot CreateDefaultAnalyticsPersistenceSnapshot()
+        {
+            var selectedTrendCommodity = CommodityCatalog.GetKnownCommodities()
+                .Where(commodity => !string.IsNullOrWhiteSpace(commodity))
+                .Select(CommodityCatalog.Normalize)
+                .Where(commodity => !string.IsNullOrWhiteSpace(commodity))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(commodity => commodity, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault() ?? string.Empty;
+            return new TabletAnalyticsPersistenceSnapshot
+            {
+                SelectedGraphTimeframe = TabletGraphTimeframeCatalog.GetDefault(),
+                SelectedTrendCommodity = selectedTrendCommodity,
+            };
+        }
+
+        private void CommitNewSaveSession(
+            string filePath,
+            DifficultySettingsProfile profile,
+            float startingBalance,
+            bool useNativeMoney,
+            float playerSuccessBalance,
+            bool startingGuidesEnabled)
+        {
+            SetLiveDifficultyProfile(profile);
+            _difficultySettingsLocked = true;
+            _industryStatePath = filePath;
+            ActivateIndustryPersistenceSession();
+            ApplyDifficultySettingsToSystems();
+            ResetSaveSessionState();
+            _industryManager.ResetIndustriesToDefaults();
+            _territoryManager.Reset();
+            _tabletStateStore.ResetAnalyticsState();
+            _useNativeMoney = useNativeMoney;
+            if (_useNativeMoney)
+            {
+                _currentStartingBalance = startingBalance;
+            }
+            else
+            {
+                _profit = startingBalance;
+                _currentStartingBalance = _profit;
+            }
+            _playerSuccessTracker.ResetForNewSave(playerSuccessBalance);
+            SyncPlayerSuccessBalance(false);
+            _startingGuidesController.BeginNewSave(startingGuidesEnabled);
+            if (_modMechanicsEnabled)
+            {
+                RefreshBlipPositions();
+            }
+            _careerAutosaveScheduler.MarkSaved(Game.GameTime);
+            ClearCareerAutosaveFailureState();
+        }
+
         private void LoadNamedSave(NamedSaveEntry entry)
         {
             _pendingDeleteSavePath = null;
@@ -215,14 +335,13 @@ namespace LSOL
             }
 
             IndustryPersistenceLoadResult loadResult;
-            if (!TryLoadIndustryPersistenceFromPath(loadPath, true, out loadResult))
+            if (!TryLoadIndustryPersistenceFromPath(loadPath, true, true, out loadResult))
             {
                 return;
             }
 
             _industryStatePath = entry.FilePath;
             ActivateIndustryPersistenceSession();
-            ApplyLoadedPersistenceMetadata(loadResult.Metadata, true);
             ResetCareerAutosaveState();
             ReturnToSavingOptionsMenu();
             ShowStatus(Text(ModTextKey.DetailSaveLoaded, entry.DisplayName), 4000);
@@ -309,9 +428,8 @@ namespace LSOL
                 ResetCareerAutosaveState();
 
                 IndustryPersistenceLoadResult loadResult;
-                if (TryLoadIndustryPersistenceFromPath(_defaultIndustryStatePath, false, out loadResult))
+                if (TryLoadIndustryPersistenceFromPath(_defaultIndustryStatePath, false, false, out loadResult))
                 {
-                    ApplyLoadedPersistenceMetadata(loadResult.Metadata, false);
                     ResetCareerAutosaveState();
                 }
                 else
@@ -366,12 +484,11 @@ namespace LSOL
         private bool TryLoadIndustryPersistence(bool notifyWhenNoData)
         {
             IndustryPersistenceLoadResult loadResult;
-            if (!TryLoadIndustryPersistenceFromPath(_industryStatePath, notifyWhenNoData, out loadResult))
+            if (!TryLoadIndustryPersistenceFromPath(_industryStatePath, notifyWhenNoData, IsNamedSavePath(_industryStatePath), out loadResult))
             {
                 return false;
             }
 
-            ApplyLoadedPersistenceMetadata(loadResult.Metadata, IsNamedSavePath(_industryStatePath));
             ResetCareerAutosaveState();
 
             if (loadResult.RestoredCount > 0)
@@ -473,50 +590,52 @@ namespace LSOL
             ShowStatus(ModDiagnostics.FormatFailure(action, null));
         }
 
-        private bool TryLoadIndustryPersistenceFromPath(string filePath, bool notifyWhenNoData, out IndustryPersistenceLoadResult loadResult)
+        private bool TryLoadIndustryPersistenceFromPath(
+            string filePath,
+            bool notifyWhenNoData,
+            bool lockDifficultySettings,
+            out IndustryPersistenceLoadResult loadResult)
         {
             loadResult = null;
 
-            try
+            IndustryPersistenceLoadPlan loadPlan;
+            bool hasRestorableData;
+            Exception loadFailure;
+            if (!PersistenceSessionTransaction.TryLoadAndCommit(
+                    filePath,
+                    _industryManager.Industries,
+                    _territoryManager,
+                    plan => CommitLoadedIndustryPersistence(plan, lockDifficultySettings),
+                    out loadPlan,
+                    out hasRestorableData,
+                    out loadFailure))
             {
-                ResetSaveSessionState();
-                loadResult = IndustryPersistenceManager.LoadWithMetadata(filePath, _industryManager.Industries, _territoryManager);
-                if (loadResult.RestoredCount > 0 || (loadResult.Metadata != null && loadResult.Metadata.HasGameplayMetadata))
+                if (loadFailure != null)
                 {
-                    return true;
+                    ShowPersistenceFailure("Load industry persistence data");
                 }
-
-                if (notifyWhenNoData)
+                else if (!hasRestorableData && notifyWhenNoData)
                 {
                     ShowStatus(Text(ModTextKey.DetailNoSavedState));
                 }
-            }
-            catch (IOException)
-            {
-                ShowPersistenceFailure("Load industry persistence data");
-            }
-            catch (UnauthorizedAccessException)
-            {
-                ShowPersistenceFailure("Load industry persistence data");
-            }
-            catch (ArgumentException)
-            {
-                ShowPersistenceFailure("Load industry persistence data");
-            }
-            catch (InvalidDataException)
-            {
-                ShowPersistenceFailure("Load industry persistence data");
-            }
-            catch (NotSupportedException)
-            {
-                ShowPersistenceFailure("Load industry persistence data");
-            }
-            catch (XmlException)
-            {
-                ShowPersistenceFailure("Load industry persistence data");
+
+                return false;
             }
 
-            return false;
+            loadResult = loadPlan.Result;
+            return true;
+        }
+
+        private void CommitLoadedIndustryPersistence(
+            IndustryPersistenceLoadPlan loadPlan,
+            bool lockDifficultySettings)
+        {
+            ResetSaveSessionState();
+            IndustryPersistenceManager.ApplyLoadPlan(loadPlan);
+            var metadata = loadPlan != null && loadPlan.Result != null
+                ? loadPlan.Result.Metadata
+                : null;
+            ApplyLoadedPersistenceMetadata(metadata, lockDifficultySettings);
         }
 
         private bool TrySaveIndustryPersistenceToPath(string filePath, bool notifyOnFailure = true)

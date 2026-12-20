@@ -213,15 +213,21 @@ namespace LSOL.Systems
             return !string.IsNullOrWhiteSpace(normalizedId) && _unlockedSuccessIds.Contains(normalizedId);
         }
 
-        public void ResetForNewSave(float currentBalance)
+        internal static PlayerStatisticsPersistenceSnapshot CreateNewSavePersistenceSnapshot(float currentBalance)
         {
             currentBalance = Math.Max(0f, currentBalance);
-            _snapshot = new PlayerStatisticsPersistenceSnapshot
+            return new PlayerStatisticsPersistenceSnapshot
             {
                 HighestCompanyBalanceEver = currentBalance,
                 HighestCompanyBalanceBeforeFirstNpcHire = currentBalance,
                 HighestCompanyBalanceBeforeFirstLoan = currentBalance,
             };
+        }
+
+        public void ResetForNewSave(float currentBalance)
+        {
+            currentBalance = Math.Max(0f, currentBalance);
+            _snapshot = CreateNewSavePersistenceSnapshot(currentBalance);
 
             _commodityTonsById.Clear();
             _unlockedSuccessIds.Clear();

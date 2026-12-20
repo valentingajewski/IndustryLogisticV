@@ -888,6 +888,21 @@ namespace LSOL.Systems
             _officeDeliveryNotificationsEnabled = true;
         }
 
+        internal NpcLogisticsPersistenceSnapshot CreateNewSavePersistenceSnapshot()
+        {
+            var snapshot = new NpcLogisticsPersistenceSnapshot
+            {
+                DispatchPolicy = _worldDispatchPolicy,
+                PriorityCommodity = _worldPriorityCommodity ?? string.Empty,
+                PriorityDistrict = _worldPriorityDistrict ?? string.Empty,
+                PremiumDispatchEnabled = _premiumDispatchEnabled,
+                OfficeDeliveryNotificationsEnabled = true,
+                LastWorldEvaluationClockMinute = -1,
+                CompletedWorldDispatches = 0,
+            };
+            return snapshot.HasData ? snapshot : null;
+        }
+
         public NpcLogisticsPersistenceSnapshot CreatePersistenceSnapshot()
         {
             var snapshot = new NpcLogisticsPersistenceSnapshot();

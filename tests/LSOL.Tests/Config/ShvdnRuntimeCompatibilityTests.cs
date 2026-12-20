@@ -54,6 +54,17 @@ namespace LSOL.Tests.Config
             ShvdnRuntimeCompatibility.ValidateScriptEventSurface();
         }
 
+        [TestMethod]
+        public void DetectEnhancedHost_UsesProcessNameBeforeShvdnVersion()
+        {
+            var shvdn39 = new Version(3, 9, 0, 0);
+
+            Assert.IsFalse(ShvdnRuntimeCompatibility.DetectEnhancedHost("GTA5", shvdn39), "Legacy GTA5.exe with SHVDN 3.9 is not Enhanced.");
+            Assert.IsTrue(ShvdnRuntimeCompatibility.DetectEnhancedHost("GTA5_Enhanced", new Version(3, 7, 0, 142)));
+            Assert.IsTrue(ShvdnRuntimeCompatibility.DetectEnhancedHost(string.Empty, shvdn39), "Unknown host falls back to the SHVDN version.");
+            Assert.IsFalse(ShvdnRuntimeCompatibility.DetectEnhancedHost(null, new Version(3, 7, 0, 142)));
+        }
+
         private static string CreateTempDirectory()
         {
             var directory = Path.Combine(Path.GetTempPath(), "lsol-shvdn-tests", Guid.NewGuid().ToString("N"));

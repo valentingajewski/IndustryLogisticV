@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Xml;
 using System.Xml.Linq;
 using GTA.Math;
 using LSOL.Config;
@@ -1175,6 +1176,201 @@ namespace LSOL.Tests.Systems
                 Assert.AreEqual(7, loaded.Metadata.PlayerStatistics.TotalSuccessfulDeliveries);
                 Assert.IsFalse(File.Exists(filePath + ".tmp"));
                 Assert.IsFalse(File.Exists(filePath + ".bak"));
+            }
+            finally
+            {
+                DeleteTempDirectory(filePath);
+            }
+        }
+
+        [TestMethod]
+        public void ReadWithMetadata_WithValidSave_LeavesLiveTargetsUnchangedUntilApply()
+        {
+            var filePath = TestWorkspace.CreateTempFilePath("transactional-load.state.xml");
+
+            try
+            {
+                var industryConfig = CreateIndustryConfig("alpha-depot", "Alpha Depot", "Port");
+                industryConfig.Inputs.Add("Ore");
+
+                var savedIndustry = new Industry(industryConfig, new List<ProductionRecipe>(), false, 0.2f);
+                savedIndustry.ApplyPersistentState(
+                    new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "Ore", 2.5f },
+                    },
+                    2.5f,
+                    2.5f,
+                    4f,
+                    6f,
+                    3f,
+                    1,
+                    2,
+                    3,
+                    4,
+                    true,
+                    true);
+                savedIndustry.ApplyStoragePressureState(0.75f, 9, 3.5f, 4200f);
+                savedIndustry.ApplyStorageLossTelemetryState(1, 0.5f, 225f, 0.2f, 110f, 1.5f, 900f, 0.8f, 450f);
+
+                var liveIndustry = new Industry(industryConfig, new List<ProductionRecipe>(), false, 0.2f);
+                liveIndustry.ApplyPersistentState(
+                    new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "Ore", 0.5f },
+                    },
+                    1f,
+                    1f,
+                    2f,
+                    2f,
+                    1f,
+                    0,
+                    0,
+                    0,
+                    0,
+                    false,
+                    false);
+                liveIndustry.ApplyStoragePressureState(0.9f, 3, 1f, 100f);
+                liveIndustry.ApplyStorageLossTelemetryState(2, 0.1f, 10f, 0.2f, 20f, 0.3f, 30f, 0.4f, 40f);
+
+                var savedTerritory = new TerritoryPersistenceSnapshot
+                {
+                    LastOperationsChargeWeekIndex = 12,
+                };
+                savedTerritory.Sites.Add(new TerritorySiteSnapshot
+                {
+                    SiteId = "alpha-depot",
+                    CrewAssigned = true,
+                    LoadRuns = 5,
+                    UnloadRuns = 4,
+                    TotalDeliveries = 3,
+                });
+                IndustryPersistenceManager.Save(
+                    filePath,
+                    new[] { savedIndustry },
+                    new IndustryPersistenceMetadata
+                    {
+                        Profit = 123456f,
+                        StartingBalance = 20000f,
+                    },
+                    savedTerritory);
+
+                var territoryManager = CreateTerritoryManager();
+                var liveTerritory = new TerritoryPersistenceSnapshot
+                {
+                    LastOperationsChargeWeekIndex = 2,
+                };
+                liveTerritory.Sites.Add(new TerritorySiteSnapshot
+                {
+                    SiteId = "alpha-depot",
+                    LoadRuns = 1,
+                    UnloadRuns = 1,
+                });
+                territoryManager.ApplySnapshot(liveTerritory);
+
+                var loadPlan = IndustryPersistenceManager.ReadWithMetadata(filePath, new[] { liveIndustry }, territoryManager);
+
+                Assert.IsNotNull(loadPlan);
+                Assert.AreEqual(1, loadPlan.RestoredCount);
+                Assert.AreEqual(123456f, loadPlan.Metadata.Profit, 0.01f);
+                Assert.AreEqual(0.5f, liveIndustry.BufferStorage["Ore"], 0.001f);
+                Assert.AreEqual(1f, liveIndustry.ProductionRate, 0.001f);
+                Assert.IsFalse(liveIndustry.IsOwned);
+                Assert.AreEqual(0.9f, liveIndustry.StorageCondition, 0.001f);
+                var territoryBeforeApply = territoryManager.CreateSnapshot();
+                Assert.AreEqual(2, territoryBeforeApply.LastOperationsChargeWeekIndex);
+                var siteBeforeApply = territoryBeforeApply.Sites.Single(site => string.Equals(site.SiteId, "alpha-depot", StringComparison.OrdinalIgnoreCase));
+                Assert.AreEqual(1, siteBeforeApply.LoadRuns);
+
+                var appliedResult = IndustryPersistenceManager.ApplyLoadPlan(loadPlan);
+
+                Assert.IsNotNull(appliedResult);
+                Assert.AreEqual(1, appliedResult.RestoredCount);
+                Assert.AreEqual(2.5f, liveIndustry.BufferStorage["Ore"], 0.001f);
+                Assert.AreEqual(2.5f, liveIndustry.ProductionRate, 0.001f);
+                Assert.AreEqual(2.5f, liveIndustry.OmegaStorage, 0.001f);
+                Assert.AreEqual(4f, liveIndustry.InputCapacityTons, 0.001f);
+                Assert.IsTrue(liveIndustry.IsOwned);
+                Assert.IsTrue(liveIndustry.HasContractorPermit);
+                Assert.AreEqual(0.75f, liveIndustry.StorageCondition, 0.001f);
+                Assert.AreEqual(9, liveIndustry.LastStoragePressureDayIndex);
+                Assert.AreEqual(1, liveIndustry.StorageTelemetryWeekIndex);
+                Assert.AreEqual(1.5f, liveIndustry.CurrentWeekSpoilageTons, 0.001f);
+
+                var territoryAfterApply = territoryManager.CreateSnapshot();
+                Assert.AreEqual(12, territoryAfterApply.LastOperationsChargeWeekIndex);
+                var siteAfterApply = territoryAfterApply.Sites.Single(site => string.Equals(site.SiteId, "alpha-depot", StringComparison.OrdinalIgnoreCase));
+                Assert.AreEqual(5, siteAfterApply.LoadRuns);
+                Assert.AreEqual(4, siteAfterApply.UnloadRuns);
+                Assert.AreEqual(3, siteAfterApply.TotalDeliveries);
+                Assert.IsTrue(siteAfterApply.CrewAssigned);
+            }
+            finally
+            {
+                DeleteTempDirectory(filePath);
+            }
+        }
+
+        [TestMethod]
+        public void LoadWithMetadata_WithCorruptXml_PreservesExistingIndustryAndTerritoryState()
+        {
+            var filePath = TestWorkspace.CreateTempFilePath("corrupt-load.state.xml");
+
+            try
+            {
+                File.WriteAllText(filePath, "<LSOLState><Section");
+
+                var industryConfig = CreateIndustryConfig("alpha-depot", "Alpha Depot", "Port");
+                industryConfig.Inputs.Add("Ore");
+
+                var industry = new Industry(industryConfig, new List<ProductionRecipe>(), false, 0.2f);
+                industry.ApplyPersistentState(
+                    new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase)
+                    {
+                        { "Ore", 1.25f },
+                    },
+                    1.5f,
+                    1.75f,
+                    3f,
+                    5f,
+                    2f,
+                    1,
+                    2,
+                    3,
+                    4,
+                    true,
+                    false);
+                industry.ApplyStoragePressureState(0.6f, 4, 2f, 250f);
+                industry.ApplyStorageLossTelemetryState(3, 0.2f, 50f, 0.3f, 75f, 0.4f, 100f, 0.5f, 125f);
+
+                var territoryManager = CreateTerritoryManager();
+                var liveTerritory = new TerritoryPersistenceSnapshot
+                {
+                    LastOperationsChargeWeekIndex = 7,
+                };
+                liveTerritory.Sites.Add(new TerritorySiteSnapshot
+                {
+                    SiteId = "alpha-depot",
+                    LoadRuns = 3,
+                    UnloadRuns = 2,
+                });
+                territoryManager.ApplySnapshot(liveTerritory);
+
+                Assert.ThrowsException<XmlException>(() =>
+                    IndustryPersistenceManager.LoadWithMetadata(filePath, new[] { industry }, territoryManager));
+
+                Assert.AreEqual(1.25f, industry.BufferStorage["Ore"], 0.001f);
+                Assert.AreEqual(1.75f, industry.ProductionRate, 0.001f);
+                Assert.AreEqual(1.5f, industry.OmegaStorage, 0.001f);
+                Assert.AreEqual(0.6f, industry.StorageCondition, 0.001f);
+                Assert.AreEqual(4, industry.LastStoragePressureDayIndex);
+                Assert.AreEqual(3, industry.StorageTelemetryWeekIndex);
+
+                var territorySnapshot = territoryManager.CreateSnapshot();
+                Assert.AreEqual(7, territorySnapshot.LastOperationsChargeWeekIndex);
+                var site = territorySnapshot.Sites.Single(entry => string.Equals(entry.SiteId, "alpha-depot", StringComparison.OrdinalIgnoreCase));
+                Assert.AreEqual(3, site.LoadRuns);
+                Assert.AreEqual(2, site.UnloadRuns);
             }
             finally
             {

@@ -157,9 +157,9 @@ namespace LSOL.Systems
             ResetTransientState();
         }
 
-        public void BeginNewSave(bool enabled)
+        internal static StartingGuidesPersistenceSnapshot CreateNewSavePersistenceSnapshot(bool enabled)
         {
-            _snapshot = enabled
+            return enabled
                 ? new StartingGuidesPersistenceSnapshot
                 {
                     Enabled = true,
@@ -168,6 +168,11 @@ namespace LSOL.Systems
                     IsCompleted = false,
                 }
                 : new StartingGuidesPersistenceSnapshot();
+        }
+
+        public void BeginNewSave(bool enabled)
+        {
+            _snapshot = CreateNewSavePersistenceSnapshot(enabled);
             ResetTransientState();
         }
 

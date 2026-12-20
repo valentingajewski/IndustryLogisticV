@@ -39,24 +39,38 @@ namespace LSOL.Systems
 
         public static IndustryPersistenceLoadResult LoadWithMetadata(string filePath, IEnumerable<Industry> industries, TerritoryManager territoryManager)
         {
+            var loadPlan = ReadWithMetadata(filePath, industries, territoryManager);
+            return ApplyLoadPlan(loadPlan);
+        }
+
+        internal static IndustryPersistenceLoadPlan ReadWithMetadata(
+            string filePath,
+            IEnumerable<Industry> industries,
+            TerritoryManager territoryManager)
+        {
             var result = new IndustryPersistenceLoadResult
             {
                 Metadata = new IndustryPersistenceMetadata(),
             };
+            var loadPlan = new IndustryPersistenceLoadPlan
+            {
+                Result = result,
+                TerritoryManager = territoryManager,
+            };
 
             if (string.IsNullOrWhiteSpace(filePath) || industries == null)
             {
-                return result;
+                return loadPlan;
             }
 
             var ini = LoadPersistenceIni(filePath);
             if (ini == null)
             {
-                return result;
+                return loadPlan;
             }
 
             result.Metadata = ReadMetadata(ini);
-            var territorySnapshot = territoryManager != null
+            loadPlan.TerritorySnapshot = territoryManager != null
                 ? ReadTerritorySnapshot(ini)
                 : null;
 
@@ -120,41 +134,134 @@ namespace LSOL.Systems
                     bufferStorage[commodity] = Math.Max(0f, value);
                 }
 
-                industry.ApplyPersistentState(
-                    bufferStorage,
-                    omegaStorage,
-                    productionRate,
-                    inputCapacityTons,
-                    outputCapacityTons,
-                    omegaCapacityTons,
-                    productionModuleLevel,
-                    inputStorageModuleLevel,
-                    outputStorageModuleLevel,
-                    omegaStorageModuleLevel,
-                    isOwned,
-                    hasContractorPermit);
-                industry.ApplyStoragePressureState(storageCondition, lastStoragePressureDayIndex, lifetimeStorageLossTons, lifetimeStorageLossValue);
-                industry.ApplyStorageLossTelemetryState(
-                    storageTelemetryWeekIndex,
-                    lastDaySpoilageTons,
-                    lastDaySpoilageValue,
-                    lastDayShrinkageTons,
-                    lastDayShrinkageValue,
-                    currentWeekSpoilageTons,
-                    currentWeekSpoilageValue,
-                    currentWeekShrinkageTons,
-                    currentWeekShrinkageValue);
+                loadPlan.IndustryEntries.Add(new IndustryPersistenceLoadEntry
+                {
+                    Target = industry,
+                    State = new IndustryPersistentStateSnapshot
+                    {
+                        BufferStorage = bufferStorage,
+                        OmegaStorage = omegaStorage,
+                        ProductionRate = productionRate,
+                        InputCapacityTons = inputCapacityTons,
+                        OutputCapacityTons = outputCapacityTons,
+                        OmegaCapacityTons = omegaCapacityTons,
+                        ProductionModuleLevel = productionModuleLevel,
+                        InputStorageModuleLevel = inputStorageModuleLevel,
+                        OutputStorageModuleLevel = outputStorageModuleLevel,
+                        OmegaStorageModuleLevel = omegaStorageModuleLevel,
+                        IsOwned = isOwned,
+                        HasContractorPermit = hasContractorPermit,
+                        StorageCondition = storageCondition,
+                        LastStoragePressureDayIndex = lastStoragePressureDayIndex,
+                        LifetimeStorageLossTons = lifetimeStorageLossTons,
+                        LifetimeStorageLossValue = lifetimeStorageLossValue,
+                        StorageTelemetryWeekIndex = storageTelemetryWeekIndex,
+                        LastDaySpoilageTons = lastDaySpoilageTons,
+                        LastDaySpoilageValue = lastDaySpoilageValue,
+                        LastDayShrinkageTons = lastDayShrinkageTons,
+                        LastDayShrinkageValue = lastDayShrinkageValue,
+                        CurrentWeekSpoilageTons = currentWeekSpoilageTons,
+                        CurrentWeekSpoilageValue = currentWeekSpoilageValue,
+                        CurrentWeekShrinkageTons = currentWeekShrinkageTons,
+                        CurrentWeekShrinkageValue = currentWeekShrinkageValue,
+                    },
+                });
 
                 restoredCount += 1;
             }
 
-            if (territoryManager != null && (restoredCount > 0 || (result.Metadata != null && result.Metadata.HasGameplayMetadata) || HasTerritoryData(territorySnapshot)))
+            result.RestoredCount = restoredCount;
+            loadPlan.ApplyTerritory = territoryManager != null
+                && (restoredCount > 0 || (result.Metadata != null && result.Metadata.HasGameplayMetadata) || HasTerritoryData(loadPlan.TerritorySnapshot));
+            return loadPlan;
+        }
+
+        internal static IndustryPersistenceLoadResult ApplyLoadPlan(IndustryPersistenceLoadPlan loadPlan)
+        {
+            if (loadPlan == null)
             {
-                territoryManager.ApplySnapshot(territorySnapshot);
+                return null;
             }
 
-            result.RestoredCount = restoredCount;
-            return result;
+            var rollbackIndustryStates = new List<KeyValuePair<Industry, IndustryPersistentStateSnapshot>>();
+            for (var i = 0; i < loadPlan.IndustryEntries.Count; i++)
+            {
+                var entry = loadPlan.IndustryEntries[i];
+                if (entry != null && entry.Target != null)
+                {
+                    rollbackIndustryStates.Add(new KeyValuePair<Industry, IndustryPersistentStateSnapshot>(
+                        entry.Target,
+                        IndustryPersistentStateSnapshot.Capture(entry.Target)));
+                }
+            }
+
+            var rollbackTerritorySnapshot = loadPlan.ApplyTerritory && loadPlan.TerritoryManager != null
+                ? loadPlan.TerritoryManager.CreateSnapshot()
+                : null;
+
+            try
+            {
+                for (var i = 0; i < loadPlan.IndustryEntries.Count; i++)
+                {
+                    var entry = loadPlan.IndustryEntries[i];
+                    if (entry == null || entry.Target == null || entry.State == null)
+                    {
+                        continue;
+                    }
+
+                    entry.State.ApplyTo(entry.Target);
+                }
+
+                if (loadPlan.ApplyTerritory && loadPlan.TerritoryManager != null)
+                {
+                    loadPlan.TerritoryManager.ApplySnapshot(loadPlan.TerritorySnapshot);
+                }
+            }
+            catch (Exception applyException)
+            {
+                Exception rollbackException = null;
+                for (var i = 0; i < rollbackIndustryStates.Count; i++)
+                {
+                    try
+                    {
+                        rollbackIndustryStates[i].Value.ApplyTo(rollbackIndustryStates[i].Key);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (rollbackException == null)
+                        {
+                            rollbackException = ex;
+                        }
+                    }
+                }
+
+                if (rollbackTerritorySnapshot != null && loadPlan.TerritoryManager != null)
+                {
+                    try
+                    {
+                        loadPlan.TerritoryManager.ApplySnapshot(rollbackTerritorySnapshot);
+                    }
+                    catch (Exception ex)
+                    {
+                        if (rollbackException == null)
+                        {
+                            rollbackException = ex;
+                        }
+                    }
+                }
+
+                if (rollbackException != null)
+                {
+                    throw new AggregateException(
+                        "Failed to restore live state after load plan application failed.",
+                        applyException,
+                        rollbackException);
+                }
+
+                throw;
+            }
+
+            return loadPlan.Result;
         }
 
         public static void Save(string filePath, IEnumerable<Industry> industries)
@@ -4633,6 +4740,165 @@ namespace LSOL.Systems
             };
 
             return snapshot.HasData ? snapshot : null;
+        }
+    }
+
+    internal sealed class IndustryPersistenceLoadPlan
+    {
+        public IndustryPersistenceLoadPlan()
+        {
+            IndustryEntries = new List<IndustryPersistenceLoadEntry>();
+        }
+
+        public IndustryPersistenceLoadResult Result { get; set; }
+
+        public int RestoredCount
+        {
+            get { return Result != null ? Result.RestoredCount : 0; }
+        }
+
+        public IndustryPersistenceMetadata Metadata
+        {
+            get { return Result != null ? Result.Metadata : null; }
+        }
+
+        public bool HasRestorableState
+        {
+            get
+            {
+                return Result != null
+                    && (Result.RestoredCount > 0
+                        || (Result.Metadata != null && Result.Metadata.HasGameplayMetadata));
+            }
+        }
+
+        internal List<IndustryPersistenceLoadEntry> IndustryEntries { get; private set; }
+
+        internal TerritoryManager TerritoryManager { get; set; }
+
+        internal TerritoryPersistenceSnapshot TerritorySnapshot { get; set; }
+
+        internal bool ApplyTerritory { get; set; }
+    }
+
+    internal sealed class IndustryPersistenceLoadEntry
+    {
+        internal Industry Target { get; set; }
+
+        internal IndustryPersistentStateSnapshot State { get; set; }
+    }
+
+    internal sealed class IndustryPersistentStateSnapshot
+    {
+        public IndustryPersistentStateSnapshot()
+        {
+            BufferStorage = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        public Dictionary<string, float> BufferStorage { get; set; }
+        public float OmegaStorage { get; set; }
+        public float ProductionRate { get; set; }
+        public float InputCapacityTons { get; set; }
+        public float OutputCapacityTons { get; set; }
+        public float OmegaCapacityTons { get; set; }
+        public int ProductionModuleLevel { get; set; }
+        public int InputStorageModuleLevel { get; set; }
+        public int OutputStorageModuleLevel { get; set; }
+        public int OmegaStorageModuleLevel { get; set; }
+        public bool IsOwned { get; set; }
+        public bool HasContractorPermit { get; set; }
+        public float StorageCondition { get; set; } = 1f;
+        public int LastStoragePressureDayIndex { get; set; } = -1;
+        public float LifetimeStorageLossTons { get; set; }
+        public float LifetimeStorageLossValue { get; set; }
+        public int StorageTelemetryWeekIndex { get; set; } = -1;
+        public float LastDaySpoilageTons { get; set; }
+        public float LastDaySpoilageValue { get; set; }
+        public float LastDayShrinkageTons { get; set; }
+        public float LastDayShrinkageValue { get; set; }
+        public float CurrentWeekSpoilageTons { get; set; }
+        public float CurrentWeekSpoilageValue { get; set; }
+        public float CurrentWeekShrinkageTons { get; set; }
+        public float CurrentWeekShrinkageValue { get; set; }
+
+        internal static IndustryPersistentStateSnapshot Capture(Industry industry)
+        {
+            var snapshot = new IndustryPersistentStateSnapshot();
+            if (industry == null)
+            {
+                return snapshot;
+            }
+
+            if (industry.BufferStorage != null)
+            {
+                snapshot.BufferStorage = new Dictionary<string, float>(industry.BufferStorage, StringComparer.OrdinalIgnoreCase);
+            }
+
+            snapshot.OmegaStorage = industry.OmegaStorage;
+            snapshot.ProductionRate = industry.ProductionRate;
+            snapshot.InputCapacityTons = industry.InputCapacityTons;
+            snapshot.OutputCapacityTons = industry.OutputCapacityTons;
+            snapshot.OmegaCapacityTons = industry.OmegaCapacityTons;
+            snapshot.ProductionModuleLevel = industry.ProductionModuleLevel;
+            snapshot.InputStorageModuleLevel = industry.InputStorageModuleLevel;
+            snapshot.OutputStorageModuleLevel = industry.OutputStorageModuleLevel;
+            snapshot.OmegaStorageModuleLevel = industry.OmegaStorageModuleLevel;
+            snapshot.IsOwned = industry.IsOwned;
+            snapshot.HasContractorPermit = industry.HasContractorPermit;
+            snapshot.StorageCondition = industry.StorageCondition;
+            snapshot.LastStoragePressureDayIndex = industry.LastStoragePressureDayIndex;
+            snapshot.LifetimeStorageLossTons = industry.LifetimeStorageLossTons;
+            snapshot.LifetimeStorageLossValue = industry.LifetimeStorageLossValue;
+            snapshot.StorageTelemetryWeekIndex = industry.StorageTelemetryWeekIndex;
+            snapshot.LastDaySpoilageTons = industry.LastDaySpoilageTons;
+            snapshot.LastDaySpoilageValue = industry.LastDaySpoilageValue;
+            snapshot.LastDayShrinkageTons = industry.LastDayShrinkageTons;
+            snapshot.LastDayShrinkageValue = industry.LastDayShrinkageValue;
+            snapshot.CurrentWeekSpoilageTons = industry.CurrentWeekSpoilageTons;
+            snapshot.CurrentWeekSpoilageValue = industry.CurrentWeekSpoilageValue;
+            snapshot.CurrentWeekShrinkageTons = industry.CurrentWeekShrinkageTons;
+            snapshot.CurrentWeekShrinkageValue = industry.CurrentWeekShrinkageValue;
+            return snapshot;
+        }
+
+        internal void ApplyTo(Industry industry)
+        {
+            if (industry == null)
+            {
+                return;
+            }
+
+            var bufferStorage = new Dictionary<string, float>(
+                BufferStorage ?? new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase),
+                StringComparer.OrdinalIgnoreCase);
+            industry.ApplyPersistentState(
+                bufferStorage,
+                OmegaStorage,
+                ProductionRate,
+                InputCapacityTons,
+                OutputCapacityTons,
+                OmegaCapacityTons,
+                ProductionModuleLevel,
+                InputStorageModuleLevel,
+                OutputStorageModuleLevel,
+                OmegaStorageModuleLevel,
+                IsOwned,
+                HasContractorPermit);
+            industry.ApplyStoragePressureState(
+                StorageCondition,
+                LastStoragePressureDayIndex,
+                LifetimeStorageLossTons,
+                LifetimeStorageLossValue);
+            industry.ApplyStorageLossTelemetryState(
+                StorageTelemetryWeekIndex,
+                LastDaySpoilageTons,
+                LastDaySpoilageValue,
+                LastDayShrinkageTons,
+                LastDayShrinkageValue,
+                CurrentWeekSpoilageTons,
+                CurrentWeekSpoilageValue,
+                CurrentWeekShrinkageTons,
+                CurrentWeekShrinkageValue);
         }
     }
 

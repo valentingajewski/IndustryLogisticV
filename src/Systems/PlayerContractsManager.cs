@@ -1160,6 +1160,30 @@ namespace LSOL.Systems
             return true;
         }
 
+        internal PlayerContractsPersistenceSnapshot CreateNewSavePersistenceSnapshot()
+        {
+            var snapshot = new PlayerContractsPersistenceSnapshot
+            {
+                NextContractId = Math.Max(1, _nextContractId),
+                LastBoardRefreshMinute = -1,
+                SelectedCommodityFilter = _selectedCommodityFilter ?? string.Empty,
+                SelectedDistrictFilter = _selectedDistrictFilter ?? string.Empty,
+                SelectedRigClassFilter = _selectedRigClassFilter ?? string.Empty,
+                SelectedSortMode = _selectedSortMode,
+                SelectedExpiryFilter = _selectedExpiryFilter,
+                SelectedPayoutDensityFilter = _selectedPayoutDensityFilter,
+            };
+
+            foreach (var reputation in _shipperReputationByKey.Values
+                .Where(entry => entry != null && !string.IsNullOrWhiteSpace(entry.ShipperKey))
+                .OrderBy(entry => entry.ShipperKey, StringComparer.OrdinalIgnoreCase))
+            {
+                snapshot.ShipperReputations.Add(reputation.ToSnapshot());
+            }
+
+            return snapshot.HasData ? snapshot : null;
+        }
+
         public PlayerContractsPersistenceSnapshot CreatePersistenceSnapshot()
         {
             var currentMinute = GetCurrentInGameMinute();
