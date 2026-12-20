@@ -35,9 +35,15 @@ namespace LSOL.Systems
 
         public int RouteBagsCollected { get; set; }
 
+        public float RouteTonsCollected { get; set; }
+
+        public float RouteCashEarned { get; set; }
+
+        public float RouteXpEarned { get; set; }
+
         public string ActiveTruckModelName { get; set; }
 
-        /// <summary>Bags of the active route that are still pending (not collected yet).</summary>
+        /// <summary>Every bag of the active route, including bags that were already collected.</summary>
         public List<GarbagePendingBagSnapshot> Bags { get; }
 
         /// <summary>Model names of the trucks parked in the garbage job garage.</summary>
@@ -58,8 +64,8 @@ namespace LSOL.Systems
     }
 
     /// <summary>
-    /// One not-yet-collected trash bag of the active route: its stable spawn id, the
-    /// stop it belongs to, its world position and its rolled weight in tons.
+    /// One trash bag of the active route: its stable spawn id, the stop it belongs to,
+    /// its world position, its rolled weight in tons and whether it was already collected.
     /// </summary>
     public sealed class GarbagePendingBagSnapshot
     {
@@ -906,6 +912,9 @@ namespace LSOL.Systems
                 OnBoardBags = Math.Max(0, _onBoardBags),
                 OnBoardTons = Math.Max(0f, _onBoardTons),
                 RouteBagsCollected = Math.Max(0, _routeBagsCollected),
+                RouteTonsCollected = Math.Max(0f, _routeTonsCollected),
+                RouteCashEarned = Math.Max(0f, _routeCashEarned),
+                RouteXpEarned = Math.Max(0f, _routeXpEarned),
                 ActiveTruckModelName = _activeTruckModelName ?? string.Empty,
             };
 
@@ -921,7 +930,7 @@ namespace LSOL.Systems
             for (int i = 0; i < _bags.Count; i++)
             {
                 var bag = _bags[i];
-                if (bag == null || bag.Collected)
+                if (bag == null)
                 {
                     continue;
                 }
@@ -932,7 +941,7 @@ namespace LSOL.Systems
                     StopIndex = bag.StopIndex,
                     Position = bag.Position,
                     WeightTons = bag.WeightTons,
-                    Collected = false,
+                    Collected = bag.Collected,
                 });
             }
 
@@ -970,6 +979,9 @@ namespace LSOL.Systems
             _onBoardBags = Math.Max(0, snapshot.OnBoardBags);
             _onBoardTons = Math.Max(0f, snapshot.OnBoardTons);
             _routeBagsCollected = Math.Max(0, snapshot.RouteBagsCollected);
+            _routeTonsCollected = Math.Max(0f, snapshot.RouteTonsCollected);
+            _routeCashEarned = Math.Max(0f, snapshot.RouteCashEarned);
+            _routeXpEarned = Math.Max(0f, snapshot.RouteXpEarned);
             _nextBagSpawnId = Math.Max(1, snapshot.NextBagSpawnId);
 
             var route = FindRoute(snapshot.RouteId);
@@ -979,30 +991,77 @@ namespace LSOL.Systems
             }
 
             _activeRoute = route;
+
+            // Runtime bags always start at id 1 so saved SpawnIds map back to the same route bag;
+            // the next id is restored after the overlay below.
+            _nextBagSpawnId = 1;
             BuildRouteRuntime(route);
 
+            var restoredSpawnIds = new HashSet<int>();
             if (snapshot.Bags != null)
             {
                 for (int i = 0; i < snapshot.Bags.Count; i++)
                 {
                     var entry = snapshot.Bags[i];
-                    if (entry == null || entry.Collected)
+                    if (entry == null || entry.SpawnId <= 0)
                     {
                         continue;
                     }
 
                     var bag = FindBag(entry.SpawnId);
-                    if (bag == null)
+                    if (bag == null || !restoredSpawnIds.Add(entry.SpawnId))
                     {
                         continue;
                     }
 
-                    bag.StopIndex = entry.StopIndex;
+                    bag.StopIndex = entry.StopIndex >= 0 && entry.StopIndex < route.StopCount
+                        ? entry.StopIndex
+                        : bag.StopIndex;
                     bag.Position = entry.Position;
                     bag.WeightTons = ClampBagWeight(entry.WeightTons);
-                    bag.Collected = false;
+                    bag.Collected = entry.Collected;
+                    bag.PickedUp = false;
+                    bag.Entity = null;
                 }
             }
+
+            var hasSavedRouteProgress = (snapshot.Bags != null && snapshot.Bags.Count > 0)
+                || snapshot.RouteBagsCollected > 0
+                || snapshot.OnBoardBags > 0;
+
+            var collectedBags = 0;
+            var maxSpawnId = 0;
+            for (int i = 0; i < _bags.Count; i++)
+            {
+                var bag = _bags[i];
+                if (bag == null)
+                {
+                    continue;
+                }
+
+                if (bag.SpawnId > maxSpawnId)
+                {
+                    maxSpawnId = bag.SpawnId;
+                }
+
+                // Legacy saves only stored pending bags; every runtime bag missing from the snapshot
+                // was already collected. Empty/damaged snapshots keep the route unstarted instead of
+                // silently marking the whole route complete.
+                if (!restoredSpawnIds.Contains(bag.SpawnId) && hasSavedRouteProgress)
+                {
+                    bag.Collected = true;
+                    bag.PickedUp = false;
+                    bag.Entity = null;
+                }
+
+                if (bag.Collected)
+                {
+                    collectedBags += 1;
+                }
+            }
+
+            _routeBagsCollected = Math.Max(0, Math.Min(collectedBags, route.TotalBags));
+            _nextBagSpawnId = Math.Max(Math.Max(1, snapshot.NextBagSpawnId), maxSpawnId + 1);
 
             RecomputeStopProgress();
             ResolveStopAnchors();
@@ -1367,7 +1426,7 @@ namespace LSOL.Systems
                 return false;
             }
 
-            if (_routeBagsCollected < route.TotalBags || _onBoardBags > 0 || _carriedBag != null)
+            if (_routeBagsCollected < route.TotalBags || _onBoardBags > 0 || _carriedBag != null || HasUncollectedRuntimeBags())
             {
                 return false;
             }
@@ -1409,6 +1468,20 @@ namespace LSOL.Systems
             ResetRouteState();
             _requestAutosave?.Invoke();
             return true;
+        }
+
+        private bool HasUncollectedRuntimeBags()
+        {
+            for (int i = 0; i < _bags.Count; i++)
+            {
+                var bag = _bags[i];
+                if (bag != null && !bag.Collected)
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void ResetRouteState()

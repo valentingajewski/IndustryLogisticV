@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Xml.Linq;
 using GTA;
 using GTA.Math;
@@ -391,6 +392,175 @@ namespace LSOL.Tests.Systems
         }
 
         [TestMethod]
+        public void Persistence_RoundTrip_PreservesCollectedBagsAndRouteTotals()
+        {
+            var filePath = TestWorkspace.CreateTempFilePath("garbage-collected.state.xml");
+
+            try
+            {
+                var garbage = new GarbagePersistenceSnapshot
+                {
+                    RouteId = "DelPerro",
+                    NextBagSpawnId = 20,
+                    OnBoardBags = 2,
+                    OnBoardTons = 0.44f,
+                    RouteBagsCollected = 5,
+                    RouteTonsCollected = 1.1f,
+                    RouteCashEarned = 275.5f,
+                    RouteXpEarned = 60f,
+                    ActiveTruckModelName = "trash",
+                };
+                garbage.Bags.Add(new GarbagePendingBagSnapshot
+                {
+                    SpawnId = 1,
+                    StopIndex = 0,
+                    Position = new Vector3(1f, 2f, 3f),
+                    WeightTons = 0.22f,
+                    Collected = true,
+                });
+                garbage.Bags.Add(new GarbagePendingBagSnapshot
+                {
+                    SpawnId = 2,
+                    StopIndex = 0,
+                    Position = new Vector3(4f, 5f, 6f),
+                    WeightTons = 0.18f,
+                    Collected = false,
+                });
+                var metadata = new IndustryPersistenceMetadata { Garbage = garbage };
+
+                IndustryPersistenceManager.Save(filePath, Array.Empty<Industry>(), metadata, null);
+
+                var rawSave = File.ReadAllText(filePath);
+                StringAssert.Contains(rawSave, "<Section name=\"Garbage\">");
+                StringAssert.Contains(rawSave, "<Section name=\"Garbage:Bag:1\">");
+                StringAssert.Contains(rawSave, "<Section name=\"Garbage:Bag:2\">");
+                StringAssert.Contains(rawSave, "key=\"RouteTonsCollected\"");
+                StringAssert.Contains(rawSave, "key=\"RouteCashEarned\"");
+                StringAssert.Contains(rawSave, "key=\"RouteXpEarned\"");
+                StringAssert.Contains(rawSave, "<Value key=\"Collected\">true</Value>");
+                StringAssert.Contains(rawSave, "<Value key=\"Collected\">false</Value>");
+
+                var result = IndustryPersistenceManager.LoadWithMetadata(filePath, Array.Empty<Industry>());
+                var restored = result.Metadata.Garbage;
+
+                Assert.IsNotNull(restored);
+                Assert.IsTrue(result.Metadata.HasGameplayMetadata);
+                Assert.AreEqual("DelPerro", restored.RouteId);
+                Assert.AreEqual(5, restored.RouteBagsCollected);
+                Assert.AreEqual(1.1f, restored.RouteTonsCollected, 0.001f);
+                Assert.AreEqual(275.5f, restored.RouteCashEarned, 0.001f);
+                Assert.AreEqual(60f, restored.RouteXpEarned, 0.001f);
+                Assert.AreEqual(2, restored.Bags.Count);
+                Assert.AreEqual(1, restored.Bags[0].SpawnId);
+                Assert.IsTrue(restored.Bags[0].Collected);
+                Assert.AreEqual(2, restored.Bags[1].SpawnId);
+                Assert.IsFalse(restored.Bags[1].Collected);
+            }
+            finally
+            {
+                DeleteTempDirectory(filePath);
+            }
+        }
+
+        [TestMethod]
+        public void ApplyPersistenceSnapshot_RestoresCollectedBagsWithoutRevival()
+        {
+            var system = CreateSystem();
+            var route = system.GetRoutes().First(entry => entry.RouteId == "DelPerro");
+            const int collectedCount = 5;
+            var snapshot = CreateRouteSnapshot(route, collectedCount, legacyPendingOnly: false);
+            var pending = snapshot.Bags.First(entry => !entry.Collected);
+            pending.Position = new Vector3(-1234.5f, 678.9f, 12.3f);
+            pending.WeightTons = 0.27f;
+
+            system.ApplyPersistenceSnapshot(snapshot);
+            var restored = system.CreatePersistenceSnapshot();
+
+            Assert.AreEqual(route.RouteId, restored.RouteId);
+            Assert.AreEqual(route.TotalBags, restored.Bags.Count);
+            Assert.AreEqual(collectedCount, restored.RouteBagsCollected);
+            Assert.AreEqual(snapshot.RouteTonsCollected, restored.RouteTonsCollected, 0.001f);
+            Assert.AreEqual(snapshot.RouteCashEarned, restored.RouteCashEarned, 0.001f);
+            Assert.AreEqual(snapshot.RouteXpEarned, restored.RouteXpEarned, 0.001f);
+            Assert.AreEqual(route.TotalBags, restored.Bags.Select(entry => entry.SpawnId).Distinct().Count());
+
+            var restoredPending = restored.Bags.Single(entry => entry.SpawnId == pending.SpawnId);
+            Assert.IsFalse(restoredPending.Collected);
+            Assert.AreEqual(pending.Position.X, restoredPending.Position.X, 0.001f);
+            Assert.AreEqual(pending.Position.Y, restoredPending.Position.Y, 0.001f);
+            Assert.AreEqual(pending.Position.Z, restoredPending.Position.Z, 0.001f);
+            Assert.AreEqual(0.27f, restoredPending.WeightTons, 0.001f);
+
+            for (int i = 0; i < route.TotalBags; i++)
+            {
+                Assert.AreEqual(i + 1, restored.Bags[i].SpawnId);
+                Assert.AreEqual(i + 1 <= collectedCount, restored.Bags[i].Collected, "spawn {0}", i + 1);
+            }
+
+            Assert.IsTrue(restored.NextBagSpawnId > restored.Bags.Max(entry => entry.SpawnId));
+        }
+
+        [TestMethod]
+        public void ApplyPersistenceSnapshot_LegacyPendingOnlyBags_DoNotReviveCollectedBags()
+        {
+            var system = CreateSystem();
+            var route = system.GetRoutes().First(entry => entry.RouteId == "DelPerro");
+            const int collectedCount = 5;
+            var snapshot = CreateRouteSnapshot(route, collectedCount, legacyPendingOnly: true);
+
+            Assert.AreEqual(route.TotalBags - collectedCount, snapshot.Bags.Count);
+
+            system.ApplyPersistenceSnapshot(snapshot);
+            var restored = system.CreatePersistenceSnapshot();
+
+            Assert.AreEqual(route.TotalBags, restored.Bags.Count);
+            Assert.AreEqual(collectedCount, restored.RouteBagsCollected);
+            Assert.AreEqual(route.TotalBags, restored.Bags.Select(entry => entry.SpawnId).Distinct().Count());
+
+            var bySpawnId = restored.Bags.ToDictionary(entry => entry.SpawnId);
+            for (int spawnId = 1; spawnId <= route.TotalBags; spawnId++)
+            {
+                Assert.IsTrue(bySpawnId.ContainsKey(spawnId), "spawn {0} missing after restore", spawnId);
+                Assert.AreEqual(spawnId <= collectedCount, bySpawnId[spawnId].Collected, "spawn {0}", spawnId);
+            }
+
+            Assert.IsTrue(restored.NextBagSpawnId > restored.Bags.Max(entry => entry.SpawnId));
+        }
+
+        [TestMethod]
+        public void TryCompleteRouteIfReady_WithUncollectedBagsRemaining_DoesNotComplete()
+        {
+            var payoutCount = 0;
+            var statusMessages = new List<string>();
+            var system = new GarbageSideJobSystem(
+                GetConfigDirectory(),
+                null,
+                message => statusMessages.Add(message),
+                amount => payoutCount += 1,
+                () => { });
+            var route = system.GetRoutes().First(entry => entry.RouteId == "DelPerro");
+            var snapshot = CreateRouteSnapshot(route, collectedCount: 1, legacyPendingOnly: false);
+            system.ApplyPersistenceSnapshot(snapshot);
+
+            var routeBagsCollectedField = typeof(GarbageSideJobSystem).GetField(
+                "_routeBagsCollected",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(routeBagsCollectedField);
+            routeBagsCollectedField.SetValue(system, route.TotalBags);
+
+            var completeMethod = typeof(GarbageSideJobSystem).GetMethod(
+                "TryCompleteRouteIfReady",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.IsNotNull(completeMethod);
+            var completed = (bool)completeMethod.Invoke(system, null);
+
+            Assert.IsFalse(completed);
+            Assert.AreEqual(0, payoutCount);
+            Assert.AreEqual(0, statusMessages.Count);
+            Assert.AreEqual(route.RouteId, system.CreatePersistenceSnapshot().RouteId);
+        }
+
+        [TestMethod]
         public void Persistence_WithoutGarbageSection_ReturnsNullSnapshot()
         {
             var filePath = TestWorkspace.CreateTempFilePath("no-garbage.state.xml");
@@ -411,6 +581,58 @@ namespace LSOL.Tests.Systems
             {
                 DeleteTempDirectory(filePath);
             }
+        }
+
+        private static GarbageSideJobSystem CreateSystem()
+        {
+            return new GarbageSideJobSystem(
+                GetConfigDirectory(),
+                null,
+                null,
+                null,
+                () => { });
+        }
+
+        private static GarbagePersistenceSnapshot CreateRouteSnapshot(
+            GarbageRouteDefinition route,
+            int collectedCount,
+            bool legacyPendingOnly)
+        {
+            var snapshot = new GarbagePersistenceSnapshot
+            {
+                RouteId = route.RouteId,
+                NextBagSpawnId = route.TotalBags + 1,
+                RouteBagsCollected = collectedCount,
+                RouteTonsCollected = 1.25f,
+                RouteCashEarned = 321.5f,
+                RouteXpEarned = 84f,
+                ActiveTruckModelName = "trash",
+            };
+
+            var spawnId = 1;
+            for (int stopIndex = 0; stopIndex < route.Stops.Count; stopIndex++)
+            {
+                var positions = route.Stops[stopIndex].BagPositions;
+                for (int i = 0; i < positions.Length; i++)
+                {
+                    var collected = spawnId <= collectedCount;
+                    if (!legacyPendingOnly || !collected)
+                    {
+                        snapshot.Bags.Add(new GarbagePendingBagSnapshot
+                        {
+                            SpawnId = spawnId,
+                            StopIndex = stopIndex,
+                            Position = positions[i],
+                            WeightTons = 0.2f,
+                            Collected = collected,
+                        });
+                    }
+
+                    spawnId += 1;
+                }
+            }
+
+            return snapshot;
         }
 
         private static string GetConfigDirectory()

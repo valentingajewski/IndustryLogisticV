@@ -4322,6 +4322,9 @@ namespace LSOL.Systems
             writer.WriteLine("OnBoardBags={0}", Math.Max(0, snapshot.OnBoardBags));
             writer.WriteLine("OnBoardTons={0}", FormatFloat(Math.Max(0f, snapshot.OnBoardTons)));
             writer.WriteLine("RouteBagsCollected={0}", Math.Max(0, snapshot.RouteBagsCollected));
+            writer.WriteLine("RouteTonsCollected={0}", FormatFloat(Math.Max(0f, snapshot.RouteTonsCollected)));
+            writer.WriteLine("RouteCashEarned={0}", FormatFloat(Math.Max(0f, snapshot.RouteCashEarned)));
+            writer.WriteLine("RouteXpEarned={0}", FormatFloat(Math.Max(0f, snapshot.RouteXpEarned)));
             writer.WriteLine("ActiveTruckModelName={0}", snapshot.ActiveTruckModelName ?? string.Empty);
             writer.WriteLine(
                 "OwnedTrucks={0}",
@@ -4338,14 +4341,14 @@ namespace LSOL.Systems
             }
 
             foreach (var entry in snapshot.Bags
-                .Where(item => item != null && !item.Collected && item.SpawnId > 0)
+                .Where(item => item != null && item.SpawnId > 0)
                 .OrderBy(item => item.SpawnId))
             {
                 writer.WriteLine("[Garbage:Bag:{0}]", entry.SpawnId);
                 writer.WriteLine("StopIndex={0}", Math.Max(0, entry.StopIndex));
                 writer.WriteLine("Position={0}", FormatVector3(entry.Position));
                 writer.WriteLine("WeightTons={0}", FormatFloat(entry.WeightTons));
-                writer.WriteLine("Collected=false");
+                writer.WriteLine("Collected={0}", entry.Collected ? "true" : "false");
                 writer.WriteLine();
             }
         }
@@ -4365,6 +4368,9 @@ namespace LSOL.Systems
                 snapshot.OnBoardBags = Math.Max(0, ParseInt(ini.GetString("Garbage", "OnBoardBags", "0"), 0));
                 snapshot.OnBoardTons = Math.Max(0f, ParseFloat(ini.GetString("Garbage", "OnBoardTons", "0"), 0f));
                 snapshot.RouteBagsCollected = Math.Max(0, ParseInt(ini.GetString("Garbage", "RouteBagsCollected", "0"), 0));
+                snapshot.RouteTonsCollected = Math.Max(0f, ParseFloat(ini.GetString("Garbage", "RouteTonsCollected", "0"), 0f));
+                snapshot.RouteCashEarned = Math.Max(0f, ParseFloat(ini.GetString("Garbage", "RouteCashEarned", "0"), 0f));
+                snapshot.RouteXpEarned = Math.Max(0f, ParseFloat(ini.GetString("Garbage", "RouteXpEarned", "0"), 0f));
                 snapshot.ActiveTruckModelName = ini.GetString("Garbage", "ActiveTruckModelName", string.Empty);
 
                 var ownedTrucks = ini.GetString("Garbage", "OwnedTrucks", string.Empty);
@@ -4395,10 +4401,6 @@ namespace LSOL.Systems
                 }
 
                 var collected = ini.GetBool(section, "Collected", false);
-                if (collected)
-                {
-                    continue;
-                }
 
                 snapshot.Bags.Add(new GarbagePendingBagSnapshot
                 {
@@ -4406,7 +4408,7 @@ namespace LSOL.Systems
                     StopIndex = Math.Max(0, ParseInt(ini.GetString(section, "StopIndex", "0"), 0)),
                     Position = ParseVector3(ini.GetString(section, "Position", string.Empty), Vector3.Zero),
                     WeightTons = ParseFloat(ini.GetString(section, "WeightTons", "0.2"), 0.2f),
-                    Collected = false,
+                    Collected = collected,
                 });
             }
 
