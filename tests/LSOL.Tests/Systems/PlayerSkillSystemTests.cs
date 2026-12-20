@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using LSOL.Systems;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -6,6 +7,15 @@ namespace LSOL.Tests.Systems
     [TestClass]
     public sealed class PlayerSkillSystemTests
     {
+        private static readonly PlayerSkillId[] AllSkillIds =
+        {
+            PlayerSkillId.Trucking,
+            PlayerSkillId.Towing,
+            PlayerSkillId.FoodDelivery,
+            PlayerSkillId.Garbage,
+            PlayerSkillId.Bus,
+        };
+
         [TestMethod]
         public void AddXp_NpcSource_IsIgnored()
         {
@@ -101,6 +111,58 @@ namespace LSOL.Tests.Systems
 
             Assert.AreEqual(0f, system.GetTotalXp(PlayerSkillId.Trucking), 0.001f);
             Assert.AreEqual(0, system.GetLevel(PlayerSkillId.Trucking));
+        }
+
+        [TestMethod]
+        public void GetStatuses_AllSkillsHaveLiveXpSource()
+        {
+            var system = new PlayerSkillSystem();
+            var statuses = system.GetStatuses();
+
+            Assert.AreEqual(AllSkillIds.Length, statuses.Count);
+            foreach (var skillId in AllSkillIds)
+            {
+                var status = FindStatus(statuses, skillId);
+                Assert.IsNotNull(status, "Missing skill status for " + skillId);
+                Assert.IsTrue(status.HasLiveXpSource, "Expected live XP source for " + skillId);
+            }
+        }
+
+        [TestMethod]
+        public void GetStatuses_LiveSkillsReportConsistentProgressAndBonus()
+        {
+            var system = new PlayerSkillSystem();
+            foreach (var skillId in AllSkillIds)
+            {
+                system.AddXp(skillId, 150f, PlayerSkillXpSource.Player);
+            }
+
+            var statuses = system.GetStatuses();
+            foreach (var skillId in AllSkillIds)
+            {
+                var status = FindStatus(statuses, skillId);
+                Assert.IsNotNull(status, "Missing skill status for " + skillId);
+                Assert.IsTrue(status.HasLiveXpSource, "Expected live XP source for " + skillId);
+                Assert.AreEqual(system.GetLevel(skillId), status.Level);
+                Assert.AreEqual(system.GetProgressRatio(skillId), status.ProgressRatio, 0.001f);
+                Assert.AreEqual(system.GetBonusPercent(skillId), status.BonusPercent, 0.001f);
+                Assert.IsTrue(status.Level >= 1, "Expected level-up for " + skillId);
+                Assert.IsTrue(status.ProgressRatio > 0f && status.ProgressRatio <= 1f, "Expected live progress ratio for " + skillId);
+                Assert.IsTrue(status.BonusPercent > 0f, "Expected live bonus percent for " + skillId);
+            }
+        }
+
+        private static PlayerSkillStatus FindStatus(IReadOnlyList<PlayerSkillStatus> statuses, PlayerSkillId skillId)
+        {
+            for (int i = 0; i < statuses.Count; i++)
+            {
+                if (statuses[i] != null && statuses[i].SkillId == skillId)
+                {
+                    return statuses[i];
+                }
+            }
+
+            return null;
         }
     }
 }

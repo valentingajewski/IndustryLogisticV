@@ -367,10 +367,10 @@ namespace LSOL.Systems
             return new Dictionary<PlayerSkillId, SkillDefinition>
             {
                 { PlayerSkillId.Trucking, new SkillDefinition { Id = PlayerSkillId.Trucking, Name = "Trucking", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = true } },
-                { PlayerSkillId.Towing, new SkillDefinition { Id = PlayerSkillId.Towing, Name = "Towing", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = false } },
+                { PlayerSkillId.Towing, new SkillDefinition { Id = PlayerSkillId.Towing, Name = "Towing", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = true } },
                 { PlayerSkillId.FoodDelivery, new SkillDefinition { Id = PlayerSkillId.FoodDelivery, Name = "Food Delivery", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = true } },
-                { PlayerSkillId.Garbage, new SkillDefinition { Id = PlayerSkillId.Garbage, Name = "Garbage", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = false } },
-                { PlayerSkillId.Bus, new SkillDefinition { Id = PlayerSkillId.Bus, Name = "Bus", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = false } },
+                { PlayerSkillId.Garbage, new SkillDefinition { Id = PlayerSkillId.Garbage, Name = "Garbage", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = true } },
+                { PlayerSkillId.Bus, new SkillDefinition { Id = PlayerSkillId.Bus, Name = "Bus", BaseXp = 100f, XpGrowthExponent = DefaultXpGrowthExponent, BonusCap = DefaultBonusCap, BonusCurveK = DefaultBonusCurveK, HasLiveXpSource = true } },
             };
         }
     }
